@@ -142,7 +142,9 @@ Set `DISCORD_GUILD_ID` to your server ID for **instant** slash commands (global 
 
 Set `SCENE_RELEASES_CHANNEL_ID` to enable the feed. On its first successful run,
 the bot posts the five newest entries from Reddit, oldest first. It then checks
-the public Atom feed every two minutes and posts only entries it has not seen.
+the public Atom feed every 15 minutes and posts only entries it has not seen.
+If Reddit responds with HTTP 403 or 429, the bot honors `Retry-After` and backs
+off exponentially before resuming the normal interval after a successful poll.
 Messages contain a linked title only; Discord embeds and mentions are disabled.
 
 Progress is stored in `data/scene_releases_state.json`. Keep the `data` directory

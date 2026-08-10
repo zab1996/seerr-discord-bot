@@ -8,7 +8,12 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 
-from cogs.scene_releases import SceneReleasesCog
+from cogs.scene_releases import (
+    MAX_BACKOFF_SECONDS,
+    POLL_SECONDS,
+    SceneReleasesCog,
+    calculate_backoff_seconds,
+)
 from services.reddit_feed import FeedEntry, FeedState
 
 
@@ -23,6 +28,19 @@ def make_entries(count: int) -> list[FeedEntry]:
         )
         for index in range(count)
     ]
+
+
+class BackoffTests(unittest.TestCase):
+    def test_exponential_backoff_starts_at_twice_poll_interval(self) -> None:
+        self.assertEqual(calculate_backoff_seconds(1), POLL_SECONDS * 2)
+        self.assertEqual(calculate_backoff_seconds(2), POLL_SECONDS * 4)
+
+    def test_backoff_is_capped_but_retry_after_is_honored(self) -> None:
+        self.assertEqual(calculate_backoff_seconds(99), MAX_BACKOFF_SECONDS)
+        self.assertEqual(
+            calculate_backoff_seconds(1, MAX_BACKOFF_SECONDS + 60),
+            MAX_BACKOFF_SECONDS + 60,
+        )
 
 
 class EntryProcessingTests(unittest.IsolatedAsyncioTestCase):

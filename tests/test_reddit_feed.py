@@ -13,10 +13,12 @@ from services.reddit_feed import (
     FeedState,
     RedditFeedClient,
     RedditFeedError,
+    RedditRateLimitError,
     escape_markdown_title,
     format_entry_message,
     load_state,
     parse_atom_feed,
+    parse_retry_after,
     save_state,
 )
 
@@ -103,6 +105,22 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(len(format_entry_message(entry)), 2000)
 
 
+class RetryAfterTests(unittest.TestCase):
+    def test_parses_seconds_and_rounds_up(self) -> None:
+        self.assertEqual(parse_retry_after("90.2"), 91)
+
+    def test_parses_http_date(self) -> None:
+        now = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            parse_retry_after("Mon, 10 Aug 2026 12:05:00 GMT", now=now),
+            300,
+        )
+
+    def test_invalid_value_has_no_delay(self) -> None:
+        self.assertIsNone(parse_retry_after("not-a-delay"))
+        self.assertIsNone(parse_retry_after("inf"))
+
+
 class FeedClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_sends_conditional_headers_and_handles_not_modified(self) -> None:
         client = RedditFeedClient()
@@ -138,6 +156,39 @@ class FeedClientTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(RedditFeedError):
             await client.fetch(FeedState())
+
+    async def test_raises_rate_limit_error_with_retry_after(self) -> None:
+        client = RedditFeedClient()
+        await client.close()
+        transport = AsyncMock()
+        transport.get.return_value = httpx.Response(
+            429,
+            headers={"Retry-After": "120"},
+            request=httpx.Request("GET", client.feed_url),
+        )
+        client._client = transport
+
+        with self.assertRaises(RedditRateLimitError) as raised:
+            await client.fetch(FeedState())
+
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertEqual(raised.exception.retry_after_seconds, 120)
+
+    async def test_treats_blocked_403_as_rate_limit(self) -> None:
+        client = RedditFeedClient()
+        await client.close()
+        transport = AsyncMock()
+        transport.get.return_value = httpx.Response(
+            403,
+            request=httpx.Request("GET", client.feed_url),
+        )
+        client._client = transport
+
+        with self.assertRaises(RedditRateLimitError) as raised:
+            await client.fetch(FeedState())
+
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertIsNone(raised.exception.retry_after_seconds)
 
 
 class StateTests(unittest.TestCase):

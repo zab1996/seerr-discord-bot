@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,6 +15,7 @@ from services.reddit_feed import (
     FeedState,
     RedditFeedClient,
     RedditFeedError,
+    RedditRateLimitError,
     format_entry_message,
     load_state,
     save_state,
@@ -24,7 +26,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-POLL_SECONDS = 120
+POLL_SECONDS = 15 * 60
+MAX_BACKOFF_SECONDS = 6 * 60 * 60
 FIRST_RUN_POST_COUNT = 5
 STATE_PATH = Path("data/scene_releases_state.json")
 
@@ -36,6 +39,7 @@ class SceneReleasesCog(commands.Cog):
         self.channel_id = config.scene_releases_channel_id
         self.client = RedditFeedClient()
         self.state = FeedState()
+        self.rate_limit_attempts = 0
 
         if self.channel_id is None:
             log.info("SceneReleases feed disabled (SCENE_RELEASES_CHANNEL_ID is not set)")
@@ -61,6 +65,7 @@ class SceneReleasesCog(commands.Cog):
             return
         try:
             response = await self.client.fetch(self.state)
+            self._reset_rate_limit_backoff()
             if response.not_modified:
                 return
             channel = await self._get_channel()
@@ -73,6 +78,18 @@ class SceneReleasesCog(commands.Cog):
             self.state.etag = response.etag
             self.state.last_modified = response.last_modified
             self._save_state()
+        except RedditRateLimitError as exc:
+            self.rate_limit_attempts += 1
+            delay = calculate_backoff_seconds(
+                self.rate_limit_attempts,
+                exc.retry_after_seconds,
+            )
+            self.poll_feed.change_interval(seconds=delay)
+            log.warning(
+                "Reddit returned HTTP %s; next SceneReleases attempt in %s minutes",
+                exc.status_code,
+                math.ceil(delay / 60),
+            )
         except RedditFeedError as exc:
             log.warning("SceneReleases poll failed: %s", exc)
         except Exception:
@@ -81,6 +98,12 @@ class SceneReleasesCog(commands.Cog):
     @poll_feed.before_loop
     async def before_poll_feed(self) -> None:
         await self.bot.wait_until_ready()
+
+    def _reset_rate_limit_backoff(self) -> None:
+        if self.rate_limit_attempts:
+            log.info("Reddit feed access restored; resuming 15-minute polling")
+        self.rate_limit_attempts = 0
+        self.poll_feed.change_interval(seconds=POLL_SECONDS)
 
     async def _get_channel(self) -> discord.abc.Messageable | None:
         assert self.channel_id is not None
@@ -143,6 +166,15 @@ class SceneReleasesCog(commands.Cog):
         except OSError:
             log.exception("Could not save SceneReleases state to %s", STATE_PATH)
             return False
+
+
+def calculate_backoff_seconds(attempt: int, retry_after: int | None = None) -> int:
+    """Exponential rate-limit delay that never undercuts Retry-After."""
+    exponent = min(max(1, attempt), 5)
+    exponential = min(POLL_SECONDS * (2**exponent), MAX_BACKOFF_SECONDS)
+    if retry_after is None:
+        return exponential
+    return max(exponential, retry_after)
 
 
 async def setup(bot: commands.Bot) -> None:

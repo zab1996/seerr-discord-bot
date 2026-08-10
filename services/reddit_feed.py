@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -21,6 +23,17 @@ MAX_SEEN_IDS = 500
 
 class RedditFeedError(RuntimeError):
     """Raised when the Reddit feed cannot be downloaded or parsed."""
+
+
+class RedditRateLimitError(RedditFeedError):
+    """Raised when Reddit blocks or rate-limits a feed request."""
+
+    def __init__(
+        self, status_code: int, retry_after_seconds: int | None = None
+    ) -> None:
+        super().__init__(f"Reddit feed returned HTTP {status_code}")
+        self.status_code = status_code
+        self.retry_after_seconds = retry_after_seconds
 
 
 @dataclass(frozen=True)
@@ -56,6 +69,31 @@ class FeedResponse:
     entries: list[FeedEntry]
     etag: str | None = None
     last_modified: str | None = None
+
+
+def parse_retry_after(
+    value: str | None,
+    *,
+    now: datetime | None = None,
+) -> int | None:
+    """Return a Retry-After header as a non-negative number of seconds."""
+    if not value:
+        return None
+    try:
+        return max(0, math.ceil(float(value)))
+    except (ValueError, OverflowError):
+        pass
+
+    try:
+        retry_at = parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return max(0, math.ceil((retry_at - current).total_seconds()))
 
 
 def parse_atom_feed(payload: str) -> list[FeedEntry]:
@@ -190,6 +228,11 @@ class RedditFeedClient:
             response = await self._client.get(self.feed_url, headers=headers)
             if response.status_code == 304:
                 return FeedResponse(not_modified=True, entries=[])
+            if response.status_code in {403, 429}:
+                raise RedditRateLimitError(
+                    response.status_code,
+                    parse_retry_after(response.headers.get("retry-after")),
+                )
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise RedditFeedError(f"Reddit feed request failed: {exc}") from exc
