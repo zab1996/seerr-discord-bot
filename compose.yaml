@@ -6,9 +6,6 @@ services:
     working_dir: /app
     env_file:
       - .env
-    environment:
-      PIP_DISABLE_PIP_VERSION_CHECK: "1"
-      PYTHONUNBUFFERED: "1"
     volumes:
       # Bind-mount the project so code edits apply without rebuilding.
       # Dockge: set HOST_BOT_PATH to the absolute path of this folder.

@@ -25,6 +25,7 @@ class SeerrBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         await self.load_extension("cogs.search")
+        await self.load_extension("cogs.scene_releases")
 
         # Guild sync is instant. Global sync can take up to ~1 hour and also
         # duplicates /search in the UI if both are registered — so only one.

@@ -22,6 +22,7 @@ class Config:
     request_button_label: str
     seerr_emoji_name: str | None
     seerr_emoji_id: int | None
+    scene_releases_channel_id: int | None
 
 
 def _require(name: str) -> str:
@@ -29,6 +30,15 @@ def _require(name: str) -> str:
     if not value:
         raise SystemExit(f"Missing required environment variable: {name}")
     return value
+
+
+def _optional_id(name: str) -> int | None:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return None
+    if not value.isdigit():
+        raise SystemExit(f"Environment variable {name} must be a numeric Discord ID")
+    return int(value)
 
 
 def load_config() -> Config:
@@ -49,4 +59,5 @@ def load_config() -> Config:
         ),
         seerr_emoji_name=emoji_name,
         seerr_emoji_id=int(emoji_id_raw) if emoji_id_raw.isdigit() else None,
+        scene_releases_channel_id=_optional_id("SCENE_RELEASES_CHANNEL_ID"),
     )
