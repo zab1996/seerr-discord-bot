@@ -60,15 +60,50 @@ python bot.py
 
 ### 6. Docker / Dockge
 
+Create a `.env` file from `.env.example`, then use this complete Compose stack.
+It builds directly from the public GitHub repository and does not require a
+local source-code path:
+
+```yaml
+services:
+  seerr-bot:
+    build:
+      context: https://github.com/zab1996/seerr-discord-bot.git#main
+    image: seerr-discord-bot:latest
+    container_name: seerr-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - seerr-bot-data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  seerr-bot-data:
+```
+
+Start it with:
+
 ```bash
-cp .env.example .env
-# fill in settings and secrets; optionally set HOST_BOT_PATH to this folder's absolute path
-docker compose up -d
+docker compose up -d --build
 docker compose logs -f seerr-bot
 ```
 
 Compose loads all bot settings from `.env` through `env_file`; do not put secrets
 directly in `compose.yaml` or commit your `.env` file.
+
+To download newer code from GitHub later, rebuild and recreate the service:
+
+```bash
+docker compose build --no-cache
+docker compose up -d
+```
 
 Set `SEERR_URL` to something the container can reach (`http://host.docker.internal:5055` for Seerr on the host, or `http://seerr:5055` on a shared Docker network).
 
@@ -89,7 +124,6 @@ Set `DISCORD_GUILD_ID` to your server ID for **instant** slash commands (global 
 | `SEERR_EMOJI_NAME` | no | Custom emoji name |
 | `SEERR_EMOJI_ID` | no | Custom emoji snowflake ID |
 | `SCENE_RELEASES_CHANNEL_ID` | no | Channel that receives new `r/SceneReleases` title links |
-| `HOST_BOT_PATH` | no | Absolute project path for Docker bind-mount |
 
 
 
@@ -112,7 +146,7 @@ the public Atom feed every two minutes and posts only entries it has not seen.
 Messages contain a linked title only; Discord embeds and mentions are disabled.
 
 Progress is stored in `data/scene_releases_state.json`. Keep the `data` directory
-persistent between deployments. The provided Docker bind mount already does so.
+persistent between deployments. The provided `seerr-bot-data` volume does so.
 The public feed exposes only recent history, so entries can be missed if the bot
 is offline long enough for more than 100 newer submissions to replace them.
 

@@ -1,20 +1,14 @@
 services:
   seerr-bot:
-    image: python:3.12-slim
+    build:
+      context: https://github.com/zab1996/seerr-discord-bot.git#main
+    image: seerr-discord-bot:latest
     container_name: seerr-bot
     restart: unless-stopped
-    working_dir: /app
     env_file:
       - .env
     volumes:
-      # Bind-mount the project so code edits apply without rebuilding.
-      # Dockge: set HOST_BOT_PATH to the absolute path of this folder.
-      - ${HOST_BOT_PATH:-.}:/app
-      - seerr-bot-pip-cache:/root/.cache/pip
-    command:
-      - sh
-      - -c
-      - pip install -r requirements.txt && exec python -u bot.py
+      - seerr-bot-data:/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     logging:
@@ -24,4 +18,4 @@ services:
         max-file: "3"
 
 volumes:
-  seerr-bot-pip-cache:
+  seerr-bot-data:
