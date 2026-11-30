@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import re
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -166,6 +167,25 @@ def section_matches(section: str, prefixes: Iterable[str]) -> bool:
     """Case-insensitive section prefix filter."""
     upper = section.upper()
     return any(upper.startswith(prefix.upper()) for prefix in prefixes if prefix)
+
+
+# Name.2026.11.30... -- a dated broadcast (mostly sports filed under TV-*).
+_DATED_NAME = re.compile(r"[._ ](?:19|20)\d{2}[._ ]\d{2}[._ ]\d{2}(?:[._ -]|$)")
+# Name.S01E02 / Name.S01 / Name.E05 -- a real episodic show.
+_EPISODIC_NAME = re.compile(r"[._ ](?:S\d{1,3}(?:[-._]?E\d{1,4})*|E\d{1,4})[._ -]", re.IGNORECASE)
+
+
+def is_dated_tv_broadcast(release: Release) -> bool:
+    """True for TV-section releases named by air date instead of season/episode.
+
+    predb.net files sports broadcasts (e.g. ``Liiga.2026.11.28.A.vs.B``) under
+    TV-* sections; they have no SxxEyy marker, only a date.
+    """
+    if not release.section.upper().startswith("TV"):
+        return False
+    return bool(_DATED_NAME.search(release.name)) and not _EPISODIC_NAME.search(
+        release.name
+    )
 
 
 def escape_markdown(text: str) -> str:
@@ -394,7 +414,10 @@ class PredbFeedClient:
                     release.name,
                 )
         pending = [
-            release for release in pending if section_matches(release.section, sections)
+            release
+            for release in pending
+            if section_matches(release.section, sections)
+            and not is_dated_tv_broadcast(release)
         ]
         pending.sort(key=lambda release: release.release_id)
         return FetchResult(pending=pending, highest_id=highest_id)

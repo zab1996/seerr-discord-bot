@@ -144,7 +144,9 @@ Set `DISCORD_GUILD_ID` to your server ID for **instant** slash commands (global 
 Set `SCENE_RELEASES_CHANNEL_ID` to enable the feed. The bot polls the public
 [predb.net](https://predb.net) API every 5 minutes and posts new movie and TV
 scene releases, oldest first, as `` `SECTION` [Release.Name](predb.net link) ``.
-Discord embeds and mentions are disabled. Nuked releases are skipped.
+Discord embeds and mentions are disabled. Nuked releases are skipped, as are
+releases in `TV-*` sections named by air date with no season/episode marker
+(predb.net files sports broadcasts such as `Liiga.2026.11.28.A.vs.B` there).
 
 Releases found in the same poll are grouped: every episode of a show season (or
 every release of a movie) becomes one message, with one line per quality

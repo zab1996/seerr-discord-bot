@@ -17,6 +17,7 @@ from services.predb_feed import (
     Release,
     escape_markdown,
     format_release_message,
+    is_dated_tv_broadcast,
     load_state,
     parse_releases,
     parse_retry_after,
@@ -117,6 +118,33 @@ class SectionFilterTests(unittest.TestCase):
 
     def test_empty_prefixes_match_nothing(self) -> None:
         self.assertFalse(section_matches("TV-WEB-HD-X264", ()))
+
+
+class DatedTvBroadcastTests(unittest.TestCase):
+    @staticmethod
+    def tv(name: str, section: str = "TV-WEB-HD-X264") -> Release:
+        return Release(release_id=1, name=name, section=section, status=0, url="")
+
+    def test_skips_dated_sports_in_tv_sections(self) -> None:
+        for name in (
+            "SIHF.National.League.2026.11.29.Davos.vs.Lugano.720p.WEB.h264-ViCEROYS",
+            "Hockeyklubben.2026.11.30.SWEDiSH.720p.WEB.h264-ViCEROYS",
+            "Liiga.2026.11.28.SaiPa.vs.Jokerit.FiNNiSH.720p.WEB.h264-ViCEROYS",
+        ):
+            self.assertTrue(is_dated_tv_broadcast(self.tv(name)), name)
+
+    def test_keeps_episodic_shows(self) -> None:
+        for name in (
+            "60.Minutes.S59E11.1080p.WEB.h264-DiRT",
+            "The.Lowdown.2025.S02E07.GERMAN.DL.720p.WEB.h264-SAUERKRAUT",
+            "Psyren.E05.MULTi.1080p.WEB.H264-AMB3R",
+            "Show.2026.S01.1080p.WEB.h264-GRP",
+        ):
+            self.assertFalse(is_dated_tv_broadcast(self.tv(name)), name)
+
+    def test_ignores_non_tv_sections(self) -> None:
+        release = self.tv("Some.Movie.2026.11.30.1080p.WEB.H264-GRP", section="X264-HD")
+        self.assertFalse(is_dated_tv_broadcast(release))
 
 
 class FormattingTests(unittest.TestCase):
