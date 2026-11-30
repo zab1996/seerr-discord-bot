@@ -16,10 +16,10 @@ from services.predb_feed import (
     PredbFeedError,
     PredbRateLimitError,
     Release,
-    format_release_message,
     load_state,
     save_state,
 )
+from services.release_grouping import format_group_messages, group_releases
 
 if TYPE_CHECKING:
     from config import Config
@@ -74,6 +74,11 @@ class SceneReleasesCog(commands.Cog):
                     return
             if result.highest_id > self.state.last_id:
                 self.state.last_id = result.highest_id
+                self.state.posted_ids = {
+                    release_id
+                    for release_id in self.state.posted_ids
+                    if release_id > self.state.last_id
+                }
                 self._save_state()
         except PredbRateLimitError as exc:
             self.rate_limit_attempts += 1
@@ -125,25 +130,27 @@ class SceneReleasesCog(commands.Cog):
         channel: discord.abc.Messageable,
         releases: list[Release],
     ) -> bool:
-        for release in releases:
-            try:
-                await channel.send(
-                    format_release_message(release),
-                    suppress_embeds=True,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-            except (discord.Forbidden, discord.HTTPException) as exc:
-                log.warning(
-                    "Could not post SceneReleases release %s: %s",
-                    release.release_id,
-                    exc,
-                )
-                return False
-            log.info("Posted SceneReleases release %s", release.release_id)
-            if release.release_id > self.state.last_id:
-                self.state.last_id = release.release_id
-                if not self._save_state():
+        """Post releases grouped by show season / movie, one message per group."""
+        batch_ids = [release.release_id for release in releases]
+        for group in group_releases(releases):
+            for message in format_group_messages(group):
+                try:
+                    await channel.send(
+                        message,
+                        suppress_embeds=True,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except (discord.Forbidden, discord.HTTPException) as exc:
+                    log.warning(
+                        "Could not post SceneReleases releases %s: %s",
+                        group.release_ids,
+                        exc,
+                    )
                     return False
+            log.info("Posted SceneReleases releases %s", group.release_ids)
+            self.state.mark_posted(group.release_ids, batch_ids)
+            if not self._save_state():
+                return False
         return True
 
     def _save_state(self) -> bool:
@@ -156,10 +163,10 @@ class SceneReleasesCog(commands.Cog):
 
 
 def select_pending(state: FeedState, pending: list[Release]) -> list[Release]:
-    """Limit the first run to the newest FIRST_RUN_POST_COUNT releases."""
+    """Drop already-posted releases; limit the first run to the newest few."""
     if state.last_id == 0:
         return pending[-FIRST_RUN_POST_COUNT:]
-    return pending
+    return [release for release in pending if release.release_id not in state.posted_ids]
 
 
 def calculate_backoff_seconds(attempt: int, retry_after: int | None = None) -> int:

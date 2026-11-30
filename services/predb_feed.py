@@ -8,7 +8,7 @@ import logging
 import math
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -54,6 +54,24 @@ class Release:
 @dataclass
 class FeedState:
     last_id: int = 0
+    # Releases above last_id that were already posted (only set mid-batch).
+    posted_ids: set[int] = field(default_factory=set)
+
+    def mark_posted(self, posted: Iterable[int], batch: Iterable[int]) -> None:
+        """Record posted IDs and advance last_id past the contiguous posted prefix."""
+        self.posted_ids.update(posted)
+        remaining = [
+            release_id
+            for release_id in batch
+            if release_id > self.last_id and release_id not in self.posted_ids
+        ]
+        if remaining:
+            self.last_id = max(self.last_id, min(remaining) - 1)
+        elif self.posted_ids:
+            self.last_id = max(self.last_id, max(self.posted_ids))
+        self.posted_ids = {
+            release_id for release_id in self.posted_ids if release_id > self.last_id
+        }
 
 
 @dataclass(frozen=True)
@@ -166,9 +184,15 @@ def load_state(path: Path) -> FeedState:
     if not isinstance(raw, dict):
         return FeedState()
     last_id = raw.get("last_id")
-    if isinstance(last_id, int) and not isinstance(last_id, bool) and last_id >= 0:
-        return FeedState(last_id=last_id)
-    return FeedState()
+    if not (isinstance(last_id, int) and not isinstance(last_id, bool) and last_id >= 0):
+        return FeedState()
+    posted_raw = raw.get("posted_ids", [])
+    posted_ids = {
+        item
+        for item in (posted_raw if isinstance(posted_raw, list) else [])
+        if isinstance(item, int) and not isinstance(item, bool) and item > last_id
+    }
+    return FeedState(last_id=last_id, posted_ids=posted_ids)
 
 
 def save_state(path: Path, state: FeedState) -> None:
@@ -184,7 +208,10 @@ def save_state(path: Path, state: FeedState) -> None:
             delete=False,
         ) as temporary:
             temporary_path = temporary.name
-            json.dump({"last_id": state.last_id}, temporary, indent=2)
+            payload: dict[str, object] = {"last_id": state.last_id}
+            if state.posted_ids:
+                payload["posted_ids"] = sorted(state.posted_ids)
+            json.dump(payload, temporary, indent=2)
             temporary.write("\n")
             temporary.flush()
             os.fsync(temporary.fileno())

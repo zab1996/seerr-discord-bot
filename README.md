@@ -146,6 +146,20 @@ Set `SCENE_RELEASES_CHANNEL_ID` to enable the feed. The bot polls the public
 scene releases, oldest first, as `` `SECTION` [Release.Name](predb.net link) ``.
 Discord embeds and mentions are disabled. Nuked releases are skipped.
 
+Releases found in the same poll are grouped: every episode of a show season (or
+every release of a movie) becomes one message, with one line per quality
+variant and a link for each episode:
+
+```
+`TV-HD-X264` **Show Name** S03
+• EXTENDED.1080p.BluRay.x264-GRP: [E01](…) [E02](…) [E03](…)
+• EXTENDED.720p.BluRay.x264-GRP: [E01](…) [E02](…)
+```
+
+Releases whose names cannot be parsed, and groups with a single release, use the
+single-line format above. Releases that arrive in different polls are posted
+separately.
+
 Sections are matched by case-insensitive prefix using `SCENE_RELEASES_SECTIONS`.
 The default covers `TV-*`, `X264*`, `X265*`, `BLURAY*`, `UHD*`, `DVDR*` and
 `XVID*`; add prefixes such as `DOCU` or `ANiME` to include more.

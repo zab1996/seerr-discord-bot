@@ -60,6 +60,13 @@ class SelectPendingTests(unittest.TestCase):
 
         self.assertEqual(len(selected), FIRST_RUN_POST_COUNT - 2)
 
+    def test_skips_already_posted_ids(self) -> None:
+        pending = make_releases(4)
+
+        selected = select_pending(FeedState(last_id=1, posted_ids={3}), pending)
+
+        self.assertEqual([release.release_id for release in selected], [1, 2, 4])
+
     def test_initialized_state_keeps_everything(self) -> None:
         pending = make_releases(8)
 
@@ -112,6 +119,21 @@ class PostReleasesTests(unittest.IsolatedAsyncioTestCase):
         # The first post succeeded, so it must not be reposted on the next poll.
         self.assertEqual(self.cog.state.last_id, 1)
         self.cog._save_state.assert_called_once()
+
+    async def test_groups_episodes_into_one_message(self) -> None:
+        releases = [
+            Release(index, f"Show.S01E{index:02d}.1080p.WEB.h264-GRP", "TV-WEB-HD-X264", 0, "")
+            for index in range(1, 4)
+        ]
+
+        completed = await self.cog._post_releases(self.channel, releases)
+
+        self.assertTrue(completed)
+        self.channel.send.assert_awaited_once()
+        message = self.channel.send.await_args.args[0]
+        self.assertIn("**Show** S01", message)
+        self.assertIn("[E03](", message)
+        self.assertEqual(self.cog.state.last_id, 3)
 
 
 if __name__ == "__main__":
