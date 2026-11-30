@@ -52,10 +52,28 @@ class Release:
 
 
 @dataclass
+class PostedGroup:
+    """A grouped Discord post that later releases of the same group can extend."""
+
+    message_ids: list[int]
+    releases: list[Release]
+    updated_at: float
+
+
+@dataclass
 class FeedState:
     last_id: int = 0
     # Releases above last_id that were already posted (only set mid-batch).
     posted_ids: set[int] = field(default_factory=set)
+    # Recent grouped posts keyed by group key, so new episodes edit them.
+    groups: dict[str, PostedGroup] = field(default_factory=dict)
+
+    def prune_groups(self, *, now: float, max_age: float) -> None:
+        self.groups = {
+            key: group
+            for key, group in self.groups.items()
+            if now - group.updated_at <= max_age
+        }
 
     def mark_posted(self, posted: Iterable[int], batch: Iterable[int]) -> None:
         """Record posted IDs and advance last_id past the contiguous posted prefix."""
@@ -192,7 +210,56 @@ def load_state(path: Path) -> FeedState:
         for item in (posted_raw if isinstance(posted_raw, list) else [])
         if isinstance(item, int) and not isinstance(item, bool) and item > last_id
     }
-    return FeedState(last_id=last_id, posted_ids=posted_ids)
+    groups_raw = raw.get("groups", {})
+    groups: dict[str, PostedGroup] = {}
+    if isinstance(groups_raw, dict):
+        for key, item in groups_raw.items():
+            group = _parse_posted_group(item)
+            if isinstance(key, str) and group is not None:
+                groups[key] = group
+    return FeedState(last_id=last_id, posted_ids=posted_ids, groups=groups)
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _parse_posted_group(item: object) -> PostedGroup | None:
+    if not isinstance(item, dict):
+        return None
+    message_ids = item.get("message_ids")
+    releases_raw = item.get("releases")
+    updated_at = item.get("updated_at")
+    if not isinstance(message_ids, list) or not message_ids:
+        return None
+    if not all(_is_int(message_id) for message_id in message_ids):
+        return None
+    if not isinstance(updated_at, (int, float)) or isinstance(updated_at, bool):
+        return None
+    if not isinstance(releases_raw, list):
+        return None
+    releases: list[Release] = []
+    for raw_release in releases_raw:
+        if not isinstance(raw_release, dict):
+            return None
+        release_id = raw_release.get("id")
+        name = raw_release.get("name")
+        section = raw_release.get("section")
+        url = raw_release.get("url", "")
+        if not _is_int(release_id) or not isinstance(name, str) or not isinstance(section, str):
+            return None
+        releases.append(
+            Release(
+                release_id=release_id,
+                name=name,
+                section=section,
+                status=0,
+                url=url if isinstance(url, str) else "",
+            )
+        )
+    if not releases:
+        return None
+    return PostedGroup(message_ids=message_ids, releases=releases, updated_at=float(updated_at))
 
 
 def save_state(path: Path, state: FeedState) -> None:
@@ -211,6 +278,23 @@ def save_state(path: Path, state: FeedState) -> None:
             payload: dict[str, object] = {"last_id": state.last_id}
             if state.posted_ids:
                 payload["posted_ids"] = sorted(state.posted_ids)
+            if state.groups:
+                payload["groups"] = {
+                    key: {
+                        "message_ids": group.message_ids,
+                        "releases": [
+                            {
+                                "id": release.release_id,
+                                "name": release.name,
+                                "section": release.section,
+                                "url": release.url,
+                            }
+                            for release in group.releases
+                        ],
+                        "updated_at": group.updated_at,
+                    }
+                    for key, group in state.groups.items()
+                }
             json.dump(payload, temporary, indent=2)
             temporary.write("\n")
             temporary.flush()

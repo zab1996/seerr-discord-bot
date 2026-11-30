@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.predb_feed import FeedState, Release, load_state, save_state
+from services.predb_feed import FeedState, PostedGroup, Release, load_state, save_state
 from services.release_grouping import (
     format_group_messages,
     group_releases,
@@ -118,6 +118,32 @@ class MarkPostedTests(unittest.TestCase):
             loaded = load_state(path)
         self.assertEqual(raw, {"last_id": 5, "posted_ids": [7, 9]})
         self.assertEqual(loaded.posted_ids, {7, 9})
+
+    def test_groups_round_trip(self) -> None:
+        release = rel(3, "Show.S01E01.1080p.WEB.h264-GRP")
+        state = FeedState(
+            last_id=3,
+            groups={"tv|show|1": PostedGroup([42, 43], [release], 1700000000.0)},
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            save_state(path, state)
+            loaded = load_state(path)
+        group = loaded.groups["tv|show|1"]
+        self.assertEqual(group.message_ids, [42, 43])
+        self.assertEqual(group.releases, [release])
+        self.assertEqual(group.updated_at, 1700000000.0)
+
+    def test_prune_groups(self) -> None:
+        release = rel(1, "Show.S01E01.1080p.WEB.h264-GRP")
+        state = FeedState(
+            groups={
+                "old": PostedGroup([1], [release], 0.0),
+                "new": PostedGroup([2], [release], 90.0),
+            }
+        )
+        state.prune_groups(now=100.0, max_age=50.0)
+        self.assertEqual(list(state.groups), ["new"])
 
 
 if __name__ == "__main__":

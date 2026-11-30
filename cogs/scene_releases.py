@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,12 +15,17 @@ from services.predb_feed import (
     FeedState,
     PredbFeedClient,
     PredbFeedError,
+    PostedGroup,
     PredbRateLimitError,
     Release,
     load_state,
     save_state,
 )
-from services.release_grouping import format_group_messages, group_releases
+from services.release_grouping import (
+    ReleaseGroup,
+    format_group_messages,
+    group_releases,
+)
 
 if TYPE_CHECKING:
     from config import Config
@@ -30,6 +36,8 @@ POLL_SECONDS = 5 * 60
 MAX_BACKOFF_SECONDS = 6 * 60 * 60
 FIRST_RUN_POST_COUNT = 5
 STATE_PATH = Path("data/scene_releases_state.json")
+# New releases that match a group posted within this window edit that post.
+GROUP_EDIT_WINDOW_SECONDS = 12 * 60 * 60
 
 
 class SceneReleasesCog(commands.Cog):
@@ -130,28 +138,92 @@ class SceneReleasesCog(commands.Cog):
         channel: discord.abc.Messageable,
         releases: list[Release],
     ) -> bool:
-        """Post releases grouped by show season / movie, one message per group."""
+        """Post releases grouped by show season / movie.
+
+        If a group was posted recently, its existing message is edited to
+        include the new releases instead of posting a new message.
+        """
+        now = time.time()
+        self.state.prune_groups(now=now, max_age=GROUP_EDIT_WINDOW_SECONDS)
         batch_ids = [release.release_id for release in releases]
         for group in group_releases(releases):
-            for message in format_group_messages(group):
-                try:
-                    await channel.send(
-                        message,
-                        suppress_embeds=True,
-                        allowed_mentions=discord.AllowedMentions.none(),
+            previous = self.state.groups.get(group.key) if group.key else None
+            if previous is not None:
+                group = merge_group(previous, group)
+            messages = format_group_messages(group)
+            try:
+                if previous is not None:
+                    message_ids = await self._edit_messages(
+                        channel, previous.message_ids, messages
                     )
-                except (discord.Forbidden, discord.HTTPException) as exc:
-                    log.warning(
-                        "Could not post SceneReleases releases %s: %s",
-                        group.release_ids,
-                        exc,
-                    )
-                    return False
-            log.info("Posted SceneReleases releases %s", group.release_ids)
+                else:
+                    message_ids = await self._send_messages(channel, messages)
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                log.warning(
+                    "Could not post SceneReleases releases %s: %s",
+                    group.release_ids,
+                    exc,
+                )
+                return False
+            log.info(
+                "%s SceneReleases releases %s",
+                "Updated" if previous is not None else "Posted",
+                group.release_ids,
+            )
+            if group.key and message_ids:
+                self.state.groups[group.key] = PostedGroup(
+                    message_ids=message_ids,
+                    releases=list(group.releases),
+                    updated_at=now,
+                )
             self.state.mark_posted(group.release_ids, batch_ids)
             if not self._save_state():
                 return False
         return True
+
+    async def _send_messages(
+        self, channel: discord.abc.Messageable, messages: list[str]
+    ) -> list[int]:
+        message_ids: list[int] = []
+        for content in messages:
+            sent = await channel.send(
+                content,
+                suppress_embeds=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            message_id = getattr(sent, "id", None)
+            if isinstance(message_id, int):
+                message_ids.append(message_id)
+        return message_ids
+
+    async def _edit_messages(
+        self,
+        channel: discord.abc.Messageable,
+        message_ids: list[int],
+        messages: list[str],
+    ) -> list[int]:
+        """Edit an earlier grouped post; repost it if the original is gone."""
+        get_partial = getattr(channel, "get_partial_message", None)
+        if get_partial is None:
+            return await self._send_messages(channel, messages)
+        kept: list[int] = []
+        try:
+            for message_id, content in zip(message_ids, messages):
+                await get_partial(message_id).edit(
+                    content=content,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                kept.append(message_id)
+        except discord.NotFound:
+            log.info("Grouped SceneReleases post was deleted; reposting it")
+            return await self._send_messages(channel, messages)
+        for message_id in message_ids[len(messages):]:
+            try:
+                await get_partial(message_id).delete()
+            except discord.HTTPException:
+                pass
+        extra = messages[len(message_ids):]
+        return kept + await self._send_messages(channel, extra)
 
     def _save_state(self) -> bool:
         try:
@@ -160,6 +232,18 @@ class SceneReleasesCog(commands.Cog):
         except OSError:
             log.exception("Could not save SceneReleases state to %s", STATE_PATH)
             return False
+
+
+def merge_group(previous: PostedGroup, group: ReleaseGroup) -> ReleaseGroup:
+    """Combine an earlier posted group with newly found releases of the same group."""
+    known = {release.release_id for release in previous.releases}
+    combined = previous.releases + [
+        release for release in group.releases if release.release_id not in known
+    ]
+    for merged in group_releases(combined):
+        if merged.key == group.key:
+            return merged
+    return group
 
 
 def select_pending(state: FeedState, pending: list[Release]) -> list[Release]:

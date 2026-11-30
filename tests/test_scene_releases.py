@@ -7,6 +7,7 @@ import discord
 
 from cogs.scene_releases import (
     FIRST_RUN_POST_COUNT,
+    GROUP_EDIT_WINDOW_SECONDS,
     MAX_BACKOFF_SECONDS,
     POLL_SECONDS,
     SceneReleasesCog,
@@ -134,6 +135,73 @@ class PostReleasesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**Show** S01", message)
         self.assertIn("[E03](", message)
         self.assertEqual(self.cog.state.last_id, 3)
+
+
+
+def episode(release_id: int, number: int, resolution: str = "1080p") -> Release:
+    name = f"Show.S01E{number:02d}.{resolution}.WEB.h264-GRP"
+    return Release(release_id, name, "TV-WEB-HD-X264", 0, f"/rls/{name}")
+
+
+class GroupEditTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.cog = object.__new__(SceneReleasesCog)
+        self.cog.state = FeedState(last_id=0)
+        self.cog._save_state = MagicMock(return_value=True)
+        self.channel = MagicMock()
+        self.next_id = 1000
+
+        async def send(content, **kwargs):
+            self.next_id += 1
+            return MagicMock(id=self.next_id)
+
+        self.channel.send = AsyncMock(side_effect=send)
+        self.partial = MagicMock()
+        self.partial.edit = AsyncMock()
+        self.partial.delete = AsyncMock()
+        self.channel.get_partial_message = MagicMock(return_value=self.partial)
+
+    async def test_later_poll_edits_earlier_group_message(self) -> None:
+        await self.cog._post_releases(self.channel, [episode(1, 1)])
+        self.assertEqual(self.channel.send.await_count, 1)
+        self.assertEqual(self.cog.state.groups["tv|show|1"].message_ids, [1001])
+
+        await self.cog._post_releases(self.channel, [episode(2, 2), episode(3, 1, "720p")])
+
+        self.assertEqual(self.channel.send.await_count, 1)
+        self.channel.get_partial_message.assert_called_once_with(1001)
+        content = self.partial.edit.await_args.kwargs["content"]
+        self.assertIn("**Show** S01", content)
+        self.assertIn("1080p.WEB.h264-GRP: [E01](", content)
+        self.assertIn("[E02](", content)
+        self.assertIn("720p.WEB.h264-GRP: [E01](", content)
+        self.assertEqual(
+            [release.release_id for release in self.cog.state.groups["tv|show|1"].releases],
+            [1, 2, 3],
+        )
+        self.assertEqual(self.cog.state.last_id, 3)
+
+    async def test_deleted_group_message_is_reposted(self) -> None:
+        await self.cog._post_releases(self.channel, [episode(1, 1)])
+        response = MagicMock(status=404, reason="Not Found")
+        self.partial.edit.side_effect = discord.NotFound(response, "gone")
+
+        completed = await self.cog._post_releases(self.channel, [episode(2, 2)])
+
+        self.assertTrue(completed)
+        self.assertEqual(self.channel.send.await_count, 2)
+        self.assertIn("[E02](", self.channel.send.await_args.args[0])
+        self.assertEqual(self.cog.state.groups["tv|show|1"].message_ids, [1002])
+
+    async def test_expired_group_posts_new_message(self) -> None:
+        await self.cog._post_releases(self.channel, [episode(1, 1)])
+        self.cog.state.groups["tv|show|1"].updated_at -= GROUP_EDIT_WINDOW_SECONDS + 1
+
+        await self.cog._post_releases(self.channel, [episode(2, 2)])
+
+        self.partial.edit.assert_not_awaited()
+        self.assertEqual(self.channel.send.await_count, 2)
+        self.assertNotIn("[E01](", self.channel.send.await_args.args[0])
 
 
 if __name__ == "__main__":

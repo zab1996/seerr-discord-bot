@@ -55,6 +55,7 @@ class ParsedName:
 class ReleaseGroup:
     title: str
     subtitle: str
+    key: str | None = None  # None for releases whose names could not be parsed
     releases: list[Release] = field(default_factory=list)
     parsed: list[ParsedName | None] = field(default_factory=list)
 
@@ -114,7 +115,11 @@ def group_releases(releases: list[Release]) -> list[ReleaseGroup]:
         else:
             group = groups.get(parsed.key)
             if group is None:
-                group = ReleaseGroup(title=parsed.title, subtitle=parsed.subtitle)
+                group = ReleaseGroup(
+                    title=parsed.title,
+                    subtitle=parsed.subtitle,
+                    key="|".join(parsed.key),
+                )
                 groups[parsed.key] = group
                 ordered.append(group)
         group.releases.append(release)
