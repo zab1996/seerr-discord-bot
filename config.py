@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+DEFAULT_SCENE_RELEASES_SECTIONS = "TV-,X264,X265,BLURAY,UHD,DVDR,XVID"
+
 
 @dataclass(frozen=True)
 class Config:
@@ -23,6 +25,7 @@ class Config:
     seerr_emoji_name: str | None
     seerr_emoji_id: int | None
     scene_releases_channel_id: int | None
+    scene_releases_sections: tuple[str, ...]
 
 
 def _require(name: str) -> str:
@@ -45,6 +48,10 @@ def load_config() -> Config:
     emoji_id_raw = os.getenv("SEERR_EMOJI_ID", "").strip()
     emoji_name = os.getenv("SEERR_EMOJI_NAME", "seerr").strip() or None
     guild_raw = os.getenv("DISCORD_GUILD_ID", "").strip()
+    sections_raw = (
+        os.getenv("SCENE_RELEASES_SECTIONS", "").strip()
+        or DEFAULT_SCENE_RELEASES_SECTIONS
+    )
 
     return Config(
         discord_token=_require("DISCORD_TOKEN"),
@@ -60,4 +67,7 @@ def load_config() -> Config:
         seerr_emoji_name=emoji_name,
         seerr_emoji_id=int(emoji_id_raw) if emoji_id_raw.isdigit() else None,
         scene_releases_channel_id=_optional_id("SCENE_RELEASES_CHANNEL_ID"),
+        scene_releases_sections=tuple(
+            part.strip() for part in sections_raw.split(",") if part.strip()
+        ),
     )

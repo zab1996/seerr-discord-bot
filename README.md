@@ -15,7 +15,7 @@ Search movies and TV shows from Discord, preview IMDb / Rotten Tomatoes critic s
 - Request button (optional custom emoji) — hidden when already available
 - TV shows: choose all seasons or a specific season before requesting
 - Public confirmation when a request is submitted
-- Optional `r/SceneReleases` feed posted as compact title links without embeds
+- Optional predb.net scene-release feed (movies + TV) posted as compact title links without embeds
 
 ## Requirements
 
@@ -123,7 +123,8 @@ Set `DISCORD_GUILD_ID` to your server ID for **instant** slash commands (global 
 | `REQUEST_BUTTON_LABEL` | no | Request button text (default `Request`) |
 | `SEERR_EMOJI_NAME` | no | Custom emoji name |
 | `SEERR_EMOJI_ID` | no | Custom emoji snowflake ID |
-| `SCENE_RELEASES_CHANNEL_ID` | no | Channel that receives new `r/SceneReleases` title links |
+| `SCENE_RELEASES_CHANNEL_ID` | no | Channel that receives new predb.net scene releases |
+| `SCENE_RELEASES_SECTIONS` | no | Comma-separated predb.net section prefixes (default `TV-,X264,X265,BLURAY,UHD,DVDR,XVID`) |
 
 
 
@@ -140,17 +141,22 @@ Set `DISCORD_GUILD_ID` to your server ID for **instant** slash commands (global 
 
 ### SceneReleases feed
 
-Set `SCENE_RELEASES_CHANNEL_ID` to enable the feed. On its first successful run,
-the bot posts the five newest entries from Reddit, oldest first. It then checks
-the public Atom feed every 15 minutes and posts only entries it has not seen.
-If Reddit responds with HTTP 403 or 429, the bot honors `Retry-After` and backs
-off exponentially before resuming the normal interval after a successful poll.
-Messages contain a linked title only; Discord embeds and mentions are disabled.
+Set `SCENE_RELEASES_CHANNEL_ID` to enable the feed. The bot polls the public
+[predb.net](https://predb.net) API every 5 minutes and posts new movie and TV
+scene releases, oldest first, as `` `SECTION` [Release.Name](predb.net link) ``.
+Discord embeds and mentions are disabled. Nuked releases are skipped.
+
+Sections are matched by case-insensitive prefix using `SCENE_RELEASES_SECTIONS`.
+The default covers `TV-*`, `X264*`, `X265*`, `BLURAY*`, `UHD*`, `DVDR*` and
+`XVID*`; add prefixes such as `DOCU` or `ANiME` to include more.
+
+On its first run the bot posts the five newest matching releases. After that it
+remembers the highest release ID it has processed and pages back (up to 500
+releases) to catch up after downtime. If predb.net responds with HTTP 403 or
+429, the bot honors `Retry-After` and backs off exponentially (up to 6 hours).
 
 Progress is stored in `data/scene_releases_state.json`. Keep the `data` directory
 persistent between deployments. The provided `seerr-bot-data` volume does so.
-The public feed exposes only recent history, so entries can be missed if the bot
-is offline long enough for more than 100 newer submissions to replace them.
 
 ## Project layout
 
@@ -158,10 +164,10 @@ is offline long enough for more than 100 newer submissions to replace them.
 bot.py              # entrypoint
 config.py           # env loading
 cogs/search.py      # search command + Discord UI
-cogs/scene_releases.py # background SceneReleases RSS feed
+cogs/scene_releases.py # background predb.net scene release feed
 services/seerr.py   # Seerr API client
 services/omdb.py    # OMDb client
-services/reddit_feed.py # Atom parsing, HTTP client, and persistent state
+services/predb_feed.py # predb.net client, section filter, and persistent state
 compose.yaml        # Docker / Dockge
 ```
 

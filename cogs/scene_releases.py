@@ -1,4 +1,4 @@
-"""Post new r/SceneReleases submissions to a configured Discord channel."""
+"""Post new predb.net scene releases to a configured Discord channel."""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ from typing import TYPE_CHECKING
 import discord
 from discord.ext import commands, tasks
 
-from services.reddit_feed import (
-    FeedEntry,
+from services.predb_feed import (
     FeedState,
-    RedditFeedClient,
-    RedditFeedError,
-    RedditRateLimitError,
-    format_entry_message,
+    PredbFeedClient,
+    PredbFeedError,
+    PredbRateLimitError,
+    Release,
+    format_release_message,
     load_state,
     save_state,
 )
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-POLL_SECONDS = 15 * 60
+POLL_SECONDS = 5 * 60
 MAX_BACKOFF_SECONDS = 6 * 60 * 60
 FIRST_RUN_POST_COUNT = 5
 STATE_PATH = Path("data/scene_releases_state.json")
@@ -37,7 +37,8 @@ class SceneReleasesCog(commands.Cog):
         self.bot = bot
         config: Config = bot.config  # type: ignore[attr-defined]
         self.channel_id = config.scene_releases_channel_id
-        self.client = RedditFeedClient()
+        self.sections = config.scene_releases_sections
+        self.client = PredbFeedClient()
         self.state = FeedState()
         self.rate_limit_attempts = 0
 
@@ -45,12 +46,7 @@ class SceneReleasesCog(commands.Cog):
             log.info("SceneReleases feed disabled (SCENE_RELEASES_CHANNEL_ID is not set)")
             return
 
-        try:
-            self.state = load_state(STATE_PATH)
-        except RedditFeedError:
-            log.exception("SceneReleases state could not be loaded; feed will not start")
-            return
-
+        self.state = load_state(STATE_PATH)
         self.poll_feed.start()
         log.info("SceneReleases feed enabled for channel %s", self.channel_id)
 
@@ -64,21 +60,22 @@ class SceneReleasesCog(commands.Cog):
         if self.channel_id is None:
             return
         try:
-            response = await self.client.fetch(self.state)
+            result = await self.client.fetch_new_releases(
+                last_id=self.state.last_id,
+                sections=self.sections,
+            )
             self._reset_rate_limit_backoff()
-            if response.not_modified:
-                return
-            channel = await self._get_channel()
-            if channel is None:
-                return
-            completed = await self._process_entries(channel, response.entries)
-            if not completed:
-                return
-
-            self.state.etag = response.etag
-            self.state.last_modified = response.last_modified
-            self._save_state()
-        except RedditRateLimitError as exc:
+            pending = select_pending(self.state, result.pending)
+            if pending:
+                channel = await self._get_channel()
+                if channel is None:
+                    return
+                if not await self._post_releases(channel, pending):
+                    return
+            if result.highest_id > self.state.last_id:
+                self.state.last_id = result.highest_id
+                self._save_state()
+        except PredbRateLimitError as exc:
             self.rate_limit_attempts += 1
             delay = calculate_backoff_seconds(
                 self.rate_limit_attempts,
@@ -86,11 +83,11 @@ class SceneReleasesCog(commands.Cog):
             )
             self.poll_feed.change_interval(seconds=delay)
             log.warning(
-                "Reddit returned HTTP %s; next SceneReleases attempt in %s minutes",
+                "predb.net returned HTTP %s; next SceneReleases attempt in %s minutes",
                 exc.status_code,
                 math.ceil(delay / 60),
             )
-        except RedditFeedError as exc:
+        except PredbFeedError as exc:
             log.warning("SceneReleases poll failed: %s", exc)
         except Exception:
             log.exception("Unexpected SceneReleases polling error")
@@ -101,7 +98,7 @@ class SceneReleasesCog(commands.Cog):
 
     def _reset_rate_limit_backoff(self) -> None:
         if self.rate_limit_attempts:
-            log.info("Reddit feed access restored; resuming 15-minute polling")
+            log.info("predb.net feed access restored; resuming 5-minute polling")
         self.rate_limit_attempts = 0
         self.poll_feed.change_interval(seconds=POLL_SECONDS)
 
@@ -123,40 +120,30 @@ class SceneReleasesCog(commands.Cog):
             return None
         return channel
 
-    async def _process_entries(
+    async def _post_releases(
         self,
         channel: discord.abc.Messageable,
-        entries: list[FeedEntry],
+        releases: list[Release],
     ) -> bool:
-        if not self.state.initialized:
-            selected = entries[-FIRST_RUN_POST_COUNT:]
-            selected_ids = {entry.entry_id for entry in selected}
-            baseline_ids = [
-                entry.entry_id for entry in entries if entry.entry_id not in selected_ids
-            ]
-            self.state.initialized = True
-            self.state.mark_seen(baseline_ids)
-            if not self._save_state():
-                return False
-            pending = selected
-        else:
-            pending = [entry for entry in entries if not self.state.has_seen(entry.entry_id)]
-
-        for entry in pending:
+        for release in releases:
             try:
                 await channel.send(
-                    format_entry_message(entry),
+                    format_release_message(release),
                     suppress_embeds=True,
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
             except (discord.Forbidden, discord.HTTPException) as exc:
-                log.warning("Could not post SceneReleases entry %s: %s", entry.entry_id, exc)
+                log.warning(
+                    "Could not post SceneReleases release %s: %s",
+                    release.release_id,
+                    exc,
+                )
                 return False
-
-            self.state.mark_seen([entry.entry_id])
-            if not self._save_state():
-                return False
-            log.info("Posted SceneReleases entry %s", entry.entry_id)
+            log.info("Posted SceneReleases release %s", release.release_id)
+            if release.release_id > self.state.last_id:
+                self.state.last_id = release.release_id
+                if not self._save_state():
+                    return False
         return True
 
     def _save_state(self) -> bool:
@@ -168,9 +155,16 @@ class SceneReleasesCog(commands.Cog):
             return False
 
 
+def select_pending(state: FeedState, pending: list[Release]) -> list[Release]:
+    """Limit the first run to the newest FIRST_RUN_POST_COUNT releases."""
+    if state.last_id == 0:
+        return pending[-FIRST_RUN_POST_COUNT:]
+    return pending
+
+
 def calculate_backoff_seconds(attempt: int, retry_after: int | None = None) -> int:
     """Exponential rate-limit delay that never undercuts Retry-After."""
-    exponent = min(max(1, attempt), 5)
+    exponent = min(max(1, attempt), 7)
     exponential = min(POLL_SECONDS * (2**exponent), MAX_BACKOFF_SECONDS)
     if retry_after is None:
         return exponential

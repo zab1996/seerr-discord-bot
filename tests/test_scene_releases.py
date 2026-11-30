@@ -1,30 +1,29 @@
 from __future__ import annotations
 
-import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
 from cogs.scene_releases import (
+    FIRST_RUN_POST_COUNT,
     MAX_BACKOFF_SECONDS,
     POLL_SECONDS,
     SceneReleasesCog,
     calculate_backoff_seconds,
+    select_pending,
 )
-from services.reddit_feed import FeedEntry, FeedState
+from services.predb_feed import FeedState, Release
 
 
-def make_entries(count: int) -> list[FeedEntry]:
-    start = datetime(2026, 8, 1, tzinfo=timezone.utc)
+def make_releases(count: int) -> list[Release]:
     return [
-        FeedEntry(
-            f"t3_{index}",
-            f"Title {index}",
-            f"https://www.reddit.com/r/SceneReleases/comments/{index}/post/",
-            start + timedelta(minutes=index),
+        Release(
+            release_id=index + 1,
+            name=f"Title.{index}",
+            section="TV-WEB-HD-X264",
+            status=0,
+            url=f"/rls/Title.{index}",
         )
         for index in range(count)
     ]
@@ -43,28 +42,54 @@ class BackoffTests(unittest.TestCase):
         )
 
 
-class EntryProcessingTests(unittest.IsolatedAsyncioTestCase):
+class SelectPendingTests(unittest.TestCase):
+    def test_first_run_posts_only_newest_five_oldest_first(self) -> None:
+        pending = make_releases(8)
+
+        selected = select_pending(FeedState(last_id=0), pending)
+
+        self.assertEqual(
+            [release.release_id for release in selected],
+            [4, 5, 6, 7, 8],
+        )
+
+    def test_first_run_with_fewer_than_five_posts_all(self) -> None:
+        pending = make_releases(FIRST_RUN_POST_COUNT - 2)
+
+        selected = select_pending(FeedState(last_id=0), pending)
+
+        self.assertEqual(len(selected), FIRST_RUN_POST_COUNT - 2)
+
+    def test_initialized_state_keeps_everything(self) -> None:
+        pending = make_releases(8)
+
+        selected = select_pending(FeedState(last_id=3), pending)
+
+        self.assertEqual(len(selected), 8)
+
+
+class PostReleasesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        self.temp_directory = tempfile.TemporaryDirectory()
-        self.state_path = Path(self.temp_directory.name) / "state.json"
         self.cog = object.__new__(SceneReleasesCog)
-        self.cog.state = FeedState()
+        self.cog.state = FeedState(last_id=0)
+        self.cog._save_state = MagicMock(return_value=True)
         self.channel = AsyncMock()
 
-    def tearDown(self) -> None:
-        self.temp_directory.cleanup()
+    async def test_posts_oldest_first_without_embeds_or_mentions(self) -> None:
+        releases = make_releases(3)
 
-    async def test_first_run_posts_only_newest_five_oldest_first(self) -> None:
-        entries = make_entries(8)
-        with patch("cogs.scene_releases.STATE_PATH", self.state_path):
-            completed = await self.cog._process_entries(self.channel, entries)
+        completed = await self.cog._post_releases(self.channel, releases)
 
         self.assertTrue(completed)
-        self.assertEqual(self.channel.send.await_count, 5)
+        self.assertEqual(self.channel.send.await_count, 3)
         messages = [call.args[0] for call in self.channel.send.await_args_list]
-        self.assertIn("Title 3", messages[0])
-        self.assertIn("Title 7", messages[-1])
-        self.assertTrue(all(self.cog.state.has_seen(entry.entry_id) for entry in entries))
+        self.assertIn("Title.0", messages[0])
+        self.assertIn("Title.2", messages[-1])
+        self.assertTrue(
+            messages[0].startswith(
+                "`TV-WEB-HD-X264` [Title.0](https://predb.net/rls/Title.0)"
+            )
+        )
         for call in self.channel.send.await_args_list:
             self.assertTrue(call.kwargs["suppress_embeds"])
             mentions = call.kwargs["allowed_mentions"]
@@ -73,37 +98,21 @@ class EntryProcessingTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(mentions.roles)
             self.assertFalse(mentions.replied_user)
 
-    async def test_restart_posts_only_unseen_entries(self) -> None:
-        entries = make_entries(4)
-        self.cog.state = FeedState(initialized=True, seen_ids=["t3_0", "t3_1"])
-        with patch("cogs.scene_releases.STATE_PATH", self.state_path):
-            completed = await self.cog._process_entries(self.channel, entries)
-
-        self.assertTrue(completed)
-        messages = [call.args[0] for call in self.channel.send.await_args_list]
-        self.assertEqual(len(messages), 2)
-        self.assertIn("Title 2", messages[0])
-        self.assertIn("Title 3", messages[1])
-
-    async def test_send_failure_stops_without_marking_later_entries(self) -> None:
-        entries = make_entries(3)
-        self.cog.state = FeedState(initialized=True)
+    async def test_send_failure_stops_posting(self) -> None:
+        releases = make_releases(3)
         response = AsyncMock()
         response.status = 500
         response.reason = "failed"
         self.channel.send.side_effect = [None, discord.HTTPException(response, "failed")]
-        with patch("cogs.scene_releases.STATE_PATH", self.state_path):
-            completed = await self.cog._process_entries(self.channel, entries)
+
+        completed = await self.cog._post_releases(self.channel, releases)
 
         self.assertFalse(completed)
-        self.assertTrue(self.cog.state.has_seen("t3_0"))
-        self.assertFalse(self.cog.state.has_seen("t3_1"))
-        self.assertFalse(self.cog.state.has_seen("t3_2"))
+        self.assertEqual(self.channel.send.await_count, 2)
+        # The first post succeeded, so it must not be reposted on the next poll.
+        self.assertEqual(self.cog.state.last_id, 1)
+        self.cog._save_state.assert_called_once()
 
-    async def test_state_failure_stops_before_first_run_posts(self) -> None:
-        entries = make_entries(5)
-        with patch.object(self.cog, "_save_state", return_value=False):
-            completed = await self.cog._process_entries(self.channel, entries)
 
-        self.assertFalse(completed)
-        self.channel.send.assert_not_awaited()
+if __name__ == "__main__":
+    unittest.main()
