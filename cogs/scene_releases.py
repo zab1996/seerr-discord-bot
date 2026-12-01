@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import discord
+from discord import app_commands
 from discord.ext import commands, tasks
 
 from services.predb_feed import (
@@ -55,8 +56,72 @@ class SceneReleasesCog(commands.Cog):
             return
 
         self.state = load_state(STATE_PATH)
+        if self.state.paused:
+            log.info("SceneReleases feed is turned off (use /scene on to resume)")
+            return
         self.poll_feed.start()
         log.info("SceneReleases feed enabled for channel %s", self.channel_id)
+
+    @app_commands.command(name="scene", description="Turn SceneReleases posting on or off")
+    @app_commands.describe(state="on or off (leave empty to see the current status)")
+    @app_commands.choices(
+        state=[
+            app_commands.Choice(name="on", value="on"),
+            app_commands.Choice(name="off", value="off"),
+        ]
+    )
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.guild_only()
+    async def scene(
+        self,
+        interaction: discord.Interaction,
+        state: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if self.channel_id is None:
+            await interaction.response.send_message(
+                "SceneReleases is not configured (SCENE_RELEASES_CHANNEL_ID is not set).",
+                ephemeral=True,
+            )
+            return
+        if state is None:
+            status = "off" if self.state.paused else "on"
+            await interaction.response.send_message(
+                f"SceneReleases posting is **{status}**.", ephemeral=True
+            )
+            return
+        user = f"{interaction.user} ({interaction.user.id})"
+        if state.value == "off":
+            message = self.turn_off()
+            log.info("SceneReleases turned off by %s", user)
+        else:
+            message = self.turn_on()
+            log.info("SceneReleases turned on by %s", user)
+        await interaction.response.send_message(message, ephemeral=True)
+
+    def turn_off(self) -> str:
+        if self.state.paused:
+            return "SceneReleases posting is already **off**."
+        self.state.paused = True
+        if self.poll_feed.is_running():
+            self.poll_feed.cancel()
+        self._save_state()
+        return "SceneReleases posting turned **off**."
+
+    def turn_on(self) -> str:
+        if not self.state.paused and self.poll_feed.is_running():
+            return "SceneReleases posting is already **on**."
+        if self.state.paused:
+            # Resume from now instead of posting everything missed while off:
+            # last_id 0 makes the next poll post only the newest few releases.
+            self.state.paused = False
+            self.state.last_id = 0
+            self.state.posted_ids = set()
+            self._save_state()
+        self.rate_limit_attempts = 0
+        self.poll_feed.change_interval(seconds=POLL_SECONDS)
+        if not self.poll_feed.is_running():
+            self.poll_feed.start()
+        return "SceneReleases posting turned **on**."
 
     async def cog_unload(self) -> None:
         if self.poll_feed.is_running():

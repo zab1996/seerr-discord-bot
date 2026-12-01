@@ -16,6 +16,11 @@ _TV_PATTERN = re.compile(
     r"[._ ](?P<rest>.+)$",
     re.IGNORECASE,
 )
+# Show.Name.E0129.Tags-GRP -- absolute episode numbering, no season (anime etc.)
+_ABSOLUTE_EPISODE_PATTERN = re.compile(
+    r"^(?P<title>.+?)[._ ](?P<episode>E\d{1,4}(?:[-._]?E\d{1,4})*)[._ ](?P<rest>.+)$",
+    re.IGNORECASE,
+)
 # Movie.Name.2026.Tags-GRP (but not daily shows like Show.2026.11.30.Tags-GRP)
 _MOVIE_PATTERN = re.compile(
     r"^(?P<title>.+?)[._ ](?P<year>(?:19|20)\d{2})[._ ](?P<rest>(?!\d{2}[._ ]\d{2}[._ ]).+)$"
@@ -84,6 +89,18 @@ def parse_release_name(name: str) -> ParsedName | None:
             item_label=item_label,
             sort_key=tuple(episodes) if episodes else (0,),
         )
+    match = _ABSOLUTE_EPISODE_PATTERN.match(name)
+    if match:
+        title = _clean_title(match.group("title"))
+        episodes = [int(number) for number in _EPISODE_NUMBER.findall(match.group("episode"))]
+        return ParsedName(
+            key=("tv", title.casefold(), "absolute"),
+            title=title,
+            subtitle="",
+            variant=_strip_episode_title(match.group("rest")),
+            item_label="-".join(f"E{number:02d}" for number in episodes),
+            sort_key=tuple(episodes),
+        )
     match = _MOVIE_PATTERN.match(name)
     if match:
         title = _clean_title(match.group("title"))
@@ -139,7 +156,7 @@ def format_group_messages(
 
     sections = sorted({release.section for release in group.releases})
     header = " ".join(f"`{section}`" for section in sections)
-    header += f" **{escape_markdown(group.title)}** {group.subtitle}"
+    header += f" **{escape_markdown(group.title)}** {group.subtitle}".rstrip()
     header = header[:max_length]
 
     variants: dict[str, list[tuple[ParsedName, Release]]] = {}

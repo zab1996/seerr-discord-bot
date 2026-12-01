@@ -206,3 +206,40 @@ class GroupEditTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SceneToggleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cog = object.__new__(SceneReleasesCog)
+        self.cog.state = FeedState(last_id=50, posted_ids={52})
+        self.cog.rate_limit_attempts = 0
+        self.cog._save_state = MagicMock(return_value=True)
+        self.cog.poll_feed = MagicMock()
+        self.cog.poll_feed.is_running.return_value = True
+
+    def test_turn_off_stops_polling_and_persists(self) -> None:
+        self.cog.turn_off()
+
+        self.assertTrue(self.cog.state.paused)
+        self.cog.poll_feed.cancel.assert_called_once()
+        self.cog._save_state.assert_called_once()
+
+    def test_turn_on_resumes_from_now(self) -> None:
+        self.cog.state.paused = True
+        self.cog.poll_feed.is_running.return_value = False
+
+        self.cog.turn_on()
+
+        self.assertFalse(self.cog.state.paused)
+        # last_id 0 = only the newest few releases post, not the whole backlog.
+        self.assertEqual(self.cog.state.last_id, 0)
+        self.assertEqual(self.cog.state.posted_ids, set())
+        self.cog.poll_feed.start.assert_called_once()
+        self.cog._save_state.assert_called_once()
+
+    def test_turn_on_when_already_on_is_noop(self) -> None:
+        message = self.cog.turn_on()
+
+        self.assertIn("already", message)
+        self.assertEqual(self.cog.state.last_id, 50)
+        self.cog.poll_feed.start.assert_not_called()

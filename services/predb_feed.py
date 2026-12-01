@@ -68,6 +68,8 @@ class FeedState:
     posted_ids: set[int] = field(default_factory=set)
     # Recent grouped posts keyed by group key, so new episodes edit them.
     groups: dict[str, PostedGroup] = field(default_factory=dict)
+    # Posting turned off with /scene; survives restarts.
+    paused: bool = False
 
     def prune_groups(self, *, now: float, max_age: float) -> None:
         self.groups = {
@@ -188,6 +190,42 @@ def is_dated_tv_broadcast(release: Release) -> bool:
     )
 
 
+# Where a name's tags start: after SxxEyy / Sxx / Exx or a year.
+_TAGS_START = re.compile(
+    r"[._ ](?:S\d{1,3}(?:[-._]?E\d{1,4})*|E\d{1,4}|(?:19|20)\d{2})(?=[._ ])",
+    re.IGNORECASE,
+)
+# Audio-language tags; scene releases without one are English.
+_NON_ENGLISH_TAGS = frozenset(
+    tag.casefold()
+    for tag in (
+        "MULTi", "DUAL", "NORDiC", "CZECH", "SLOVAK", "POLISH", "GERMAN", "FRENCH",
+        "TRUEFRENCH", "iTALiAN", "SPANiSH", "LATiNO", "CASTELLANO", "DUTCH", "FLEMISH",
+        "SWEDiSH", "DANiSH", "NORWEGiAN", "FiNNiSH", "iCELANDiC", "ESTONiAN", "LATViAN",
+        "LiTHUANiAN", "HUNGARiAN", "RUSSiAN", "UKRAiNiAN", "JAPANESE", "KOREAN",
+        "CHiNESE", "MANDARiN", "CANTONESE", "PORTUGUESE", "BRAZiLiAN", "TURKiSH",
+        "HEBREW", "ARABiC", "PERSiAN", "GREEK", "ROMANiAN", "BULGARiAN", "CROATiAN",
+        "SERBiAN", "SLOVENiAN", "THAi", "HiNDi", "TAMiL", "TELUGU", "ViETNAMESE",
+        "iNDONESiAN", "CATALAN",
+    )
+)
+
+
+def is_non_english(release: Release) -> bool:
+    """True when the release name carries a non-English audio tag (MULTi, FRENCH...).
+
+    Only the tags after the season/episode marker or year are checked, so titles
+    such as ``The.French.Dispatch.2021...`` are kept.
+    """
+    match = _TAGS_START.search(release.name)
+    if match is None:
+        return False
+    tags = re.split(r"[._ ]", release.name[match.end():])
+    if tags:
+        tags[-1] = tags[-1].rsplit("-", 1)[0]  # drop "-GROUP"
+    return any(tag.casefold() in _NON_ENGLISH_TAGS for tag in tags)
+
+
 def escape_markdown(text: str) -> str:
     """Escape characters that can break a Discord Markdown link label."""
     return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
@@ -237,7 +275,12 @@ def load_state(path: Path) -> FeedState:
             group = _parse_posted_group(item)
             if isinstance(key, str) and group is not None:
                 groups[key] = group
-    return FeedState(last_id=last_id, posted_ids=posted_ids, groups=groups)
+    return FeedState(
+        last_id=last_id,
+        posted_ids=posted_ids,
+        groups=groups,
+        paused=raw.get("paused") is True,
+    )
 
 
 def _is_int(value: object) -> bool:
@@ -296,6 +339,8 @@ def save_state(path: Path, state: FeedState) -> None:
         ) as temporary:
             temporary_path = temporary.name
             payload: dict[str, object] = {"last_id": state.last_id}
+            if state.paused:
+                payload["paused"] = True
             if state.posted_ids:
                 payload["posted_ids"] = sorted(state.posted_ids)
             if state.groups:
@@ -418,6 +463,7 @@ class PredbFeedClient:
             for release in pending
             if section_matches(release.section, sections)
             and not is_dated_tv_broadcast(release)
+            and not is_non_english(release)
         ]
         pending.sort(key=lambda release: release.release_id)
         return FetchResult(pending=pending, highest_id=highest_id)

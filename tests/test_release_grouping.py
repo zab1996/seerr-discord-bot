@@ -44,6 +44,15 @@ class ParseNameTests(unittest.TestCase):
         self.assertEqual(pack.item_label, "S01")
         self.assertEqual(multi.key, pack.key)
 
+    def test_absolute_episode_numbering(self) -> None:
+        a = parse_release_name("Detective.Conan.E0129.MULTi.1080p.WEB.x264-D4KiD")
+        b = parse_release_name("Detective.Conan.E0130.MULTi.1080p.WEB.x264-D4KiD")
+        assert a is not None and b is not None
+        self.assertEqual(a.title, "Detective Conan")
+        self.assertEqual(a.item_label, "E129")
+        self.assertEqual(a.key, b.key)
+        self.assertEqual(a.variant, b.variant)
+
     def test_movie(self) -> None:
         parsed = parse_release_name("Street.Fighter.2026.iTALiAN.MULTi.1080p.WEB.H264-NTROPiC")
         assert parsed is not None
@@ -118,6 +127,14 @@ class MarkPostedTests(unittest.TestCase):
             loaded = load_state(path)
         self.assertEqual(raw, {"last_id": 5, "posted_ids": [7, 9]})
         self.assertEqual(loaded.posted_ids, {7, 9})
+
+    def test_paused_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            save_state(path, FeedState(last_id=5, paused=True))
+            self.assertTrue(load_state(path).paused)
+            save_state(path, FeedState(last_id=5))
+            self.assertFalse(load_state(path).paused)
 
     def test_groups_round_trip(self) -> None:
         release = rel(3, "Show.S01E01.1080p.WEB.h264-GRP")

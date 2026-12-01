@@ -147,9 +147,13 @@ scene releases, oldest first, as `` `SECTION` [Release.Name](predb.net link) ``.
 Discord embeds and mentions are disabled. Nuked releases are skipped, as are
 releases in `TV-*` sections named by air date with no season/episode marker
 (predb.net files sports broadcasts such as `Liiga.2026.11.28.A.vs.B` there).
+Only English releases are posted: names with an audio-language tag after the
+episode or year (`MULTi`, `DUAL`, `FRENCH`, `iTALiAN`, `GERMAN`, `NORDiC`, ...)
+are skipped. Untagged scene releases are English by convention.
 
 Releases found in the same poll are grouped: every episode of a show season (or
-every release of a movie) becomes one message, with one line per quality
+every release of a movie, or every episode of an absolute-numbered show such as
+`Show.E0129`) becomes one message, with one line per quality
 variant and a link for each episode:
 
 ```
@@ -161,6 +165,13 @@ variant and a link for each episode:
 Releases whose names cannot be parsed, and groups with a single release, use the
 single-line format above. Releases that arrive in different polls are posted
 separately.
+
+Use `/scene on` or `/scene off` to turn posting on or off (`/scene` alone shows
+the current status). By default only members with Manage Server can use it;
+server admins can change that under Server Settings → Integrations. The setting
+is saved in the state file and survives restarts. Turning posting back on
+resumes from the present: it posts the five newest releases rather than
+everything released while it was off.
 
 Sections are matched by case-insensitive prefix using `SCENE_RELEASES_SECTIONS`.
 The default covers `TV-*`, `X264*`, `X265*`, `BLURAY*`, `UHD*`, `DVDR*` and

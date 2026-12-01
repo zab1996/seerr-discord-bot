@@ -18,6 +18,7 @@ from services.predb_feed import (
     escape_markdown,
     format_release_message,
     is_dated_tv_broadcast,
+    is_non_english,
     load_state,
     parse_releases,
     parse_retry_after,
@@ -145,6 +146,32 @@ class DatedTvBroadcastTests(unittest.TestCase):
     def test_ignores_non_tv_sections(self) -> None:
         release = self.tv("Some.Movie.2026.11.30.1080p.WEB.H264-GRP", section="X264-HD")
         self.assertFalse(is_dated_tv_broadcast(release))
+
+
+class NonEnglishTests(unittest.TestCase):
+    @staticmethod
+    def rel(name: str) -> Release:
+        return Release(release_id=1, name=name, section="TV-WEB-HD-X264", status=0, url="")
+
+    def test_skips_language_tagged_releases(self) -> None:
+        for name in (
+            "Detective.Conan.E0129.MULTi.1080p.WEB.x264-D4KiD",
+            "Street.Fighter.2026.iTALiAN.MULTi.1080p.WEB.H264-NTROPiC",
+            "Show.S01E02.GERMAN.DL.1080p.WEB.h264-GRP",
+            "Some.Movie.2025.FRENCH.720p.BluRay.x264-GRP",
+            "Show.S02.NORDiC.1080p.WEB.h264-GRP",
+        ):
+            self.assertTrue(is_non_english(self.rel(name)), name)
+
+    def test_keeps_english_and_language_words_in_titles(self) -> None:
+        for name in (
+            "Show.S01E02.1080p.WEB.h264-GRP",
+            "The.French.Dispatch.2021.1080p.BluRay.x264-GRP",
+            "Danish.Girl.2015.720p.BluRay.x264-GRP",
+            "Some.Movie.2026.1080p.WEB.H264-GERMAN",
+            "Some_Random-Thing",
+        ):
+            self.assertFalse(is_non_english(self.rel(name)), name)
 
 
 class FormattingTests(unittest.TestCase):
